@@ -3,7 +3,7 @@
 #include "read_cert.h"
 #include "SHA1.h"
 
-static const char *SIGN = "EAB31785FEAEEAB66110F051B1DAC8CBD77B1740";
+static const char *SIGN = "3FB8312BD9974EBC88DD6C6E0A980F268590DD46";
 
 extern "C" {
 int verifySign(JNIEnv *env) {
