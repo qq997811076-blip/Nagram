@@ -456,16 +456,6 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
         instance = this;
         ApplicationLoader.postInitApplication();
-        // Built-in WS bridge: restart the local bridge if the toggle is on.
-        // (ApplicationLoader.onCreate already tries this, but starting a
-        // foreground service from there is restricted on Android 12+ and
-        // fails silently; here the activity is foreground so it is allowed.
-        // This covers app updates / force-stop, which kill the service
-        // while the toggle and the proxy entry stay on.)
-        try {
-            tw.nekomimi.nekogram.utils.TgWsBridge.syncState(this);
-        } catch (Throwable ignore) {
-        }
         AndroidUtilities.checkDisplaySize(this, getResources().getConfiguration());
         currentAccount = UserConfig.selectedAccount;
         if (BuildVars.DEBUG_VERSION || BuildVars.DEBUG_PRIVATE_VERSION) {
