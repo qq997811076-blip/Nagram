@@ -64,7 +64,7 @@ class TgWsBridgeService : Service() {
         // Delay before restarting after a stop: long enough for the old
         // service instance to be destroyed and stopNative to clear
         // isRunning, so the restart is not dropped by the dying instance.
-        private const val RESTART_DELAY_MS = 3000L
+        private const val RESTART_DELAY_MS = 100L
 
         /** Start the bridge (no-op if already running). */
         fun start(context: Context) {
