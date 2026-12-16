@@ -452,30 +452,6 @@ object TgWsBridge {
         }
     }
 
-    /**
-     * Called on app start (ApplicationLoader.postInitApplication) and on boot.
-     * If the toggle is on but the bridge is not running, start the service.
-     * Never throws.
-     */
-    @JvmStatic
-    fun syncState(context: Context) {
-        try {
-            if (!isEnabled()) {
-                return
-            }
-            if (isRunning.get()) {
-                // App launch: refresh an already-running bridge instead of leaving
-                // a stale native connection alive. Keep proxy enabled during the
-                // restart; startNative will enable it only if it is currently off.
-                TgWsBridgeService.restart(context)
-            } else {
-                TgWsBridgeService.start(context)
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "syncState failed", e)
-        }
-    }
-
     /** Optional stats string from the native core ("up=.. down=.. active=.."), or null. */
     fun getStats(): String? {
         return try {
