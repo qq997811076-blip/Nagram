@@ -130,8 +130,9 @@ class TgWsBridgeService : Service() {
             ACTION_START -> startBridge()
             ACTION_STOP -> stopBridge()
             ACTION_RESTART -> {
-                stopBridge()
-                scheduleRestart(RESTART_DELAY_MS, "settings")
+                // Preserve the proxy state while the native bridge is restarted.
+                stopBridge(preserveProxy = true)
+                scheduleRestart(RESTART_DELAY_MS, "restart")
             }
             null -> {
                 // System restarted the service after a kill (START_REDELIVER_INTENT).
@@ -243,7 +244,7 @@ class TgWsBridgeService : Service() {
         // impose the 6 h dataSync timeout on it. It can run indefinitely.
     }
 
-    private fun stopBridge() {
+    private fun stopBridge(preserveProxy: Boolean = false) {
         // Relinquish foreground state + request stop UNCONDITIONALLY, even if
         // a stop is already in progress: a stale stopInProgress flag must
         // never block this, or Android 15+ kills the app with
@@ -262,7 +263,7 @@ class TgWsBridgeService : Service() {
         // the service must relinquish foreground state immediately.
         Thread({
             try {
-                TgWsBridge.stopNative(this@TgWsBridgeService)
+                TgWsBridge.stopNative(this@TgWsBridgeService, disableProxy = !preserveProxy)
             } catch (e: Exception) {
                 Log.w(TAG, "stopNative failed", e)
             }
