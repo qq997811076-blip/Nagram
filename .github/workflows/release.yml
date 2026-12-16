@@ -12,6 +12,7 @@ on:
       upload:
         description: 'Upload: If want ignore'
         required: false
+
 jobs:
   build:
     name: Gradle Build
@@ -21,81 +22,190 @@ jobs:
       CCACHE_NOHASHDIR: "true"
       CCACHE_MAXSIZE: "5G"
       CCACHE_HARDLINK: "true"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: 'recursive'
+
       - name: Set up JDK 17
         uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
+
       - name: Setup Android SDK Tools
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
+
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1
         with:
           append-timestamp: false
           key: native-${{ github.job }}
           max-size: 5G
+
       - name: Install NDK
         run: |
           echo "y" | sdkmanager --install "ndk;27.2.12479018" --sdk_root=${ANDROID_SDK_ROOT} &> /dev/null
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           echo "ndk.dir=${ANDROID_HOME}/ndk/27.2.12479018" >> local.properties
+
       - name: Configure Gradle
         run: |
           sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
           echo "sdk.dir=${ANDROID_HOME}" >> local.properties
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
+
       - name: Release Build
+        env:
+          SIGNING_TOKEN: ${{ secrets.SIGNING_TOKEN }}
+          LOCAL_PROPERTIES: ${{ secrets.LOCAL_PROPERTIES }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
-          export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
-          export SENTRY_AUTH_TOKEN="${{ secrets.SENTRY_AUTH_TOKEN }}"
+          set -euo pipefail
+
+          if [ -z "${SIGNING_TOKEN:-}" ]; then
+            echo "::error::Missing GitHub Secret: SIGNING_TOKEN"
+            exit 1
+          fi
+
+          # Download the existing private signing files from the central repository.
+          API="https://api.github.com/repos/qq997811076-blip/Android-Signing/contents"
+          AUTH_HEADER="Authorization: Bearer $SIGNING_TOKEN"
+          curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$API/nagram-release.jks?ref=main" \
+            | jq -r '.content' | tr -d '\n' | base64 --decode > TMessagesProj/release.keystore
+          test -s TMessagesProj/release.keystore
+
+          curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$API/signing.properties?ref=main" \
+            | jq -r '.content' | tr -d '\n' | base64 --decode > "$RUNNER_TEMP/signing.properties"
+          test -s "$RUNNER_TEMP/signing.properties"
+
+          # Download Telegram API settings from the same private central repository.
+          curl -fsSL -H "$AUTH_HEADER" -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$API/telegram.properties?ref=main" \
+            | jq -r '.content' | tr -d '\n' | base64 --decode > "$RUNNER_TEMP/telegram.properties"
+          test -s "$RUNNER_TEMP/telegram.properties"
+          unset AUTH_HEADER SIGNING_TOKEN
+
+          # Keep any existing project properties, then apply the central signing values.
+          if [ -n "${LOCAL_PROPERTIES:-}" ]; then
+            printf '%s' "$LOCAL_PROPERTIES" | base64 --decode > "$RUNNER_TEMP/local.properties"
+          else
+            : > "$RUNNER_TEMP/local.properties"
+          fi
+
+          python3 - "$RUNNER_TEMP/signing.properties" "$RUNNER_TEMP/local.properties" "$RUNNER_TEMP/telegram.properties" <<'PY'
+          import sys
+          signing_path, target, telegram_path = sys.argv[1:]
+
+          def read_properties(path):
+              values = {}
+              with open(path, encoding="utf-8") as f:
+                  for line in f:
+                      line = line.strip()
+                      if not line or line.startswith(("#", "!")):
+                          continue
+                      key, sep, value = line.partition("=")
+                      if sep:
+                          values[key.strip()] = value.strip()
+              return values
+
+          signing = read_properties(signing_path)
+          telegram = read_properties(telegram_path)
+
+          required_signing = ("storePassword", "keyAlias", "keyPassword")
+          missing_signing = [key for key in required_signing if not signing.get(key)]
+          if missing_signing:
+              raise SystemExit("Central signing properties missing: " + ", ".join(missing_signing))
+
+          required_telegram = ("TELEGRAM_APP_ID", "TELEGRAM_APP_HASH")
+          missing_telegram = [key for key in required_telegram if not telegram.get(key)]
+          if missing_telegram:
+              raise SystemExit("Central telegram.properties missing: " + ", ".join(missing_telegram))
+          if not telegram["TELEGRAM_APP_ID"].isdigit():
+              raise SystemExit("TELEGRAM_APP_ID in central telegram.properties must be numeric")
+
+          def escape(value):
+              value = value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+              for ch in ("=", ":", "#", "!"):
+                  value = value.replace(ch, "\\" + ch)
+              return value
+
+          with open(target, "a", encoding="utf-8") as f:
+              f.write("\nKEYSTORE_PASS=" + escape(signing["storePassword"]))
+              f.write("\nALIAS_NAME=" + escape(signing["keyAlias"]))
+              f.write("\nALIAS_PASS=" + escape(signing["keyPassword"]))
+              f.write("\nTELEGRAM_APP_ID=" + escape(telegram["TELEGRAM_APP_ID"]))
+              f.write("\nTELEGRAM_APP_HASH=" + escape(telegram["TELEGRAM_APP_HASH"]) + "\n")
+          PY
+
+          export LOCAL_PROPERTIES="$(base64 -w 0 "$RUNNER_TEMP/local.properties")"
+          export SENTRY_AUTH_TOKEN="${SENTRY_AUTH_TOKEN:-}"
+
           ./gradlew TMessagesProj:assembleRelease --build-cache --no-configuration-cache
 
-          APK=$(find TMessagesProj/build/outputs/apk -name '*arm64-v8a*.apk')
-          APK=$(dirname $APK)
-          echo "APK=$APK" >> $GITHUB_ENV
+          APK=$(find TMessagesProj/build/outputs/apk -name '*arm64-v8a*.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            echo "::error::ARM64 APK not found"
+            exit 1
+          fi
+          APK=$(dirname "$APK")
+          echo "APK=$APK" >> "$GITHUB_ENV"
+
+          rm -f TMessagesProj/release.keystore "$RUNNER_TEMP/signing.properties" "$RUNNER_TEMP/telegram.properties" "$RUNNER_TEMP/local.properties"
+
       - name: Upload gradle.properties
         uses: actions/upload-artifact@v7
         with:
           name: gradle-properties
           path: gradle.properties
+
       - uses: actions/upload-artifact@v7
         with:
           name: Release
           path: ${{ env.APK }}
+
   upload:
     name: Upload release
-    if: github.event.inputs.upload != 'y'
-    # The channel-publish action runs a Bot API server built on this system.
+    if: github.event.inputs.upload == 'y'
     runs-on: ubuntu-24.04
     needs:
       - build
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
       - name: Remove gradle.properties
         run: |
           rm -f gradle.properties
+
       - name: Download gradle.properties
         uses: actions/download-artifact@v8
         with:
           name: gradle-properties
           path: .
+
       - name: Donwload Artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: 3.12
+
       - name: Prepare channel post
         id: post
         env:
@@ -107,45 +217,47 @@ jobs:
             echo "::notice::NAGRAM_CHANNEL_BOT_TOKEN or both channels are not set, nothing is posted."
             exit 0
           fi
+
           mkdir "$RUNNER_TEMP/channel"
           find artifacts \( -name '*arm64-v8a.apk' -o -name '*armeabi-v7a.apk' \) \
             -exec cp {} "$RUNNER_TEMP/channel/" \;
           ls -l "$RUNNER_TEMP/channel"
+
           python bin/scripts/apk_version.py "$RUNNER_TEMP"/channel/*arm64-v8a.apk > "$RUNNER_TEMP/apk-version"
           cat "$RUNNER_TEMP/apk-version" >> "$GITHUB_OUTPUT"
+
           BUILD="$(sed -n 's/^build=//p' "$RUNNER_TEMP/apk-version")"
-          # Every release has its notes, named after the version code.
           NOTES="docs/releases/$BUILD.md"
           if [ ! -f "$NOTES" ]; then
             echo "::error::$NOTES is missing, the release is not posted."
             exit 1
           fi
-          # English notes are optional and are folded under the others.
+
           NOTES_EN="docs/releases/$BUILD.en.md"
           if [ ! -f "$NOTES_EN" ]; then
             NOTES_EN=""
           fi
-          # The files are sent to the assets channel and the official one
-          # gets a copy of the post; with one channel set, it gets the post.
+
           CHAT_ID="${ASSETS_CHAT_ID:-$OFFICIAL_CHAT_ID}"
           COPY_TO=""
           if [ -n "$ASSETS_CHAT_ID" ] && [ "$OFFICIAL_CHAT_ID" != "$ASSETS_CHAT_ID" ]; then
             COPY_TO="$OFFICIAL_CHAT_ID"
           fi
+
           {
             echo "chat=$CHAT_ID"
             echo "copy=$COPY_TO"
             echo "notes=$NOTES"
             echo "notes_en=$NOTES_EN"
           } >> "$GITHUB_OUTPUT"
-      # The in-app updater reads the APKs and their JSON from the metadata
-      # channel, whatever is posted to the channels below.
+
       - name: Update metadata
         env:
           HELPER_BOT_TOKEN: ${{ secrets.HELPER_BOT_TOKEN }}
         run: |
           python -m pip install -r bin/scripts/requirements.txt
           python bin/scripts/upload.py "$HELPER_BOT_TOKEN"
+
       - name: Post to channels
         if: steps.post.outputs.chat != ''
         uses: NextAlone/NagramActionRelated/channel-publish@f6be16850f0f7eddbc0fa3db6561bd3abde0a8ea
@@ -162,9 +274,10 @@ jobs:
           hashtags: android release
           notes-file: ${{ steps.post.outputs.notes }}
           notes-en-file: ${{ steps.post.outputs.notes_en }}
+          files-title: 下载
           files: |
             *arm64-v8a.apk | arm64-v8a · 大多数设备
             *armeabi-v7a.apk | armeabi-v7a · 旧设备
-          # The release is tagged with the version code.
           buttons: |
-            *GitHub Release=${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.post.outputs.build }} | danger:问题反馈=https://t.me/OrIssuesBot | Assets={post}
+            *GitHub Release=${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.post.outputs.build }}
+            问题反馈=https://t.me/OrIssuesBot | Assets={post}
