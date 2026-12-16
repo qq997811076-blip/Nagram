@@ -64,7 +64,7 @@ class TgWsBridgeService : Service() {
         // Delay before restarting after a stop: long enough for the old
         // service instance to be destroyed and stopNative to clear
         // isRunning, so the restart is not dropped by the dying instance.
-        private const val RESTART_DELAY_MS = 100L
+        private const val RESTART_DELAY_MS = 3000L
 
         /** Start the bridge (no-op if already running). */
         fun start(context: Context) {
@@ -129,11 +129,7 @@ class TgWsBridgeService : Service() {
         when (intent?.action) {
             ACTION_START -> startBridge()
             ACTION_STOP -> stopBridge()
-            ACTION_RESTART -> {
-                // Preserve the proxy state while the native bridge is restarted.
-                stopBridge(preserveProxy = true)
-                scheduleRestart(RESTART_DELAY_MS, "restart")
-            }
+            ACTION_RESTART -> restartBridgeImmediately()
             null -> {
                 // System restarted the service after a kill (START_REDELIVER_INTENT).
                 // Only resume if the toggle is still on.
@@ -244,7 +240,7 @@ class TgWsBridgeService : Service() {
         // impose the 6 h dataSync timeout on it. It can run indefinitely.
     }
 
-    private fun stopBridge(preserveProxy: Boolean = false) {
+    private fun stopBridge() {
         // Relinquish foreground state + request stop UNCONDITIONALLY, even if
         // a stop is already in progress: a stale stopInProgress flag must
         // never block this, or Android 15+ kills the app with
@@ -263,7 +259,7 @@ class TgWsBridgeService : Service() {
         // the service must relinquish foreground state immediately.
         Thread({
             try {
-                TgWsBridge.stopNative(this@TgWsBridgeService, disableProxy = !preserveProxy)
+                TgWsBridge.stopNative(this@TgWsBridgeService)
             } catch (e: Exception) {
                 Log.w(TAG, "stopNative failed", e)
             }
@@ -275,6 +271,39 @@ class TgWsBridgeService : Service() {
             LocaleController.getString("wsBridgeNotificationStopping")
         )
         releaseWakeLock()
+    }
+
+    /**
+     * App-launch restart: stop the native bridge first, then start it immediately
+     * after StopProxy has returned. Keep the proxy enabled during this restart.
+     */
+    private fun restartBridgeImmediately() {
+        if (!TgWsBridge.isEnabled()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+        if (stopInProgress) return
+        stopInProgress = true
+        releaseWakeLock()
+        Thread({
+            try {
+                TgWsBridge.stopNative(this@TgWsBridgeService, disableProxy = false)
+            } catch (e: Throwable) {
+                Log.w(TAG, "stopNative during app-launch restart failed", e)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (TgWsBridge.isEnabled()) {
+                    TgWsBridgeService.start(applicationContext)
+                }
+            }
+        }, "TgWsBridgeRestart").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     /** Restart the bridge after [delayMs], if the toggle is still on. */
