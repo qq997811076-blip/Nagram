@@ -191,14 +191,16 @@ object TgWsBridge {
     }
 
     /** Stop the native listener and, if the bridge proxy is current, turn the proxy off. */
-    fun stopNative(context: Context) {
+    fun stopNative(context: Context, disableProxy: Boolean = true) {
         try {
             lib().StopProxy()
         } catch (e: Throwable) {
             Log.w(TAG, "StopProxy failed", e)
         } finally {
             isRunning.set(false)
-            disableProxyIfBridge()
+            if (disableProxy) {
+                disableProxyIfBridge()
+            }
         }
     }
 
@@ -454,7 +456,15 @@ object TgWsBridge {
     @JvmStatic
     fun syncState(context: Context) {
         try {
-            if (isEnabled() && !isRunning.get()) {
+            if (!isEnabled()) {
+                return
+            }
+            if (isRunning.get()) {
+                // App launch: refresh an already-running bridge instead of leaving
+                // a stale native connection alive. Keep proxy enabled during the
+                // restart; startNative will enable it only if it is currently off.
+                TgWsBridgeService.restart(context)
+            } else {
                 TgWsBridgeService.start(context)
             }
         } catch (e: Throwable) {
