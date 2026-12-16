@@ -178,7 +178,11 @@ object TgWsBridge {
             val result = lib().StartProxy(BRIDGE_HOST, BRIDGE_PORT, "", secret, 0)
             if (result == 0 || result == -1) {
                 isRunning.set(true)
-                ensureProxyConfigured(context)
+                // Keep an already-enabled Telegram proxy unchanged.
+                // Only configure and enable the bridge proxy when proxy is off.
+                if (!SharedConfig.isProxyEnabled()) {
+                    ensureProxyConfigured(context)
+                }
                 0
             } else {
                 Log.w(TAG, "StartProxy returned $result")
