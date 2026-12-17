@@ -304,6 +304,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     private boolean isActive;
     private static int activeInstanceCount;
+    // Reset the WS bridge toggle once when a fresh app process reaches the main activity.
+    private static boolean wsBridgeToggleResetOnColdStart;
     private boolean isResumed;
     public static Runnable onResumeStaticCallback;
 
@@ -7393,6 +7395,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onResume() {
         super.onResume();
+        if (!wsBridgeToggleResetOnColdStart) {
+            NekoConfig.wsBridgeEnabled.setConfigBool(false);
+            wsBridgeToggleResetOnColdStart = true;
+        }
         WidgetMedia.onAppPaused(false);
         isResumed = true;
         PipCoordinator.getInstance().onActivityResume(this);
