@@ -7397,6 +7397,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         super.onResume();
         if (!wsBridgeToggleResetOnColdStart) {
             NekoConfig.wsBridgeEnabled.setConfigBool(false);
+            MessagesController.getGlobalMainSettings().edit().putBoolean("proxy_enabled", false).apply();
+            NekoConfig.wsBridgeEnabled.setConfigBool(true);
             wsBridgeToggleResetOnColdStart = true;
         }
         WidgetMedia.onAppPaused(false);
